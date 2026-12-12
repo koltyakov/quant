@@ -82,7 +82,7 @@ func (s *Store) SearchFiltered(ctx context.Context, query string, queryEmbedding
 
 	var docFilter map[string]float32
 	hnswServing := s.hnsw != nil && s.hnsw.ready.Load()
-	if queryEmbedding != nil && pathPrefix == "" && metadataWhere == "" && !hnswServing {
+	if len(queryEmbedding) > 0 && pathPrefix == "" && metadataWhere == "" && !hnswServing {
 		// The doc filter exists to bound the brute-force vector scan to the
 		// most relevant documents. When HNSW is serving, its neighbors are
 		// already the approximate nearest chunks, and filtering them by
@@ -91,7 +91,7 @@ func (s *Store) SearchFiltered(ctx context.Context, query string, queryEmbedding
 	}
 
 	var vectorOnlyCandidates map[int]*searchCandidate
-	if queryEmbedding != nil {
+	if len(queryEmbedding) > 0 {
 		semanticStatus(ctx, "complete", nil)
 		var err error
 		// Keep a useful semantic pool even for limit=1, bounded independently
@@ -401,14 +401,17 @@ func (s *Store) collectVectorCandidates(ctx context.Context, queryEmbedding []fl
 // hydrated only for the rows that survive ranking.
 const vectorScanColumns = `c.id, c.chunk_index, c.embedding, d.path, d.modified_at, c.parent_id, c.depth, c.section_title`
 
+// instr matches literal, case-sensitive prefixes, including wildcard characters.
+const pathPrefixClause = ` AND instr(d.path, ?) = 1`
+
 // filteredChunkQuery builds a chunks-joined-documents statement restricted by
 // the path-prefix and metadata filters, returning the SQL and its arguments.
 func filteredChunkQuery(columns, pathPrefix, metadataWhere string, metadataArgs []any) (string, []any) {
 	query := `SELECT ` + columns + ` FROM chunks c JOIN documents d ON c.document_id = d.id WHERE 1=1`
 	args := make([]any, 0, 1+len(metadataArgs))
 	if pathPrefix != "" {
-		query += ` AND d.path LIKE ? ESCAPE '\'`
-		args = append(args, sqlLikePrefixPattern(pathPrefix))
+		query += pathPrefixClause
+		args = append(args, pathPrefix)
 	}
 	query += metadataWhere // #nosec G202
 	args = append(args, metadataArgs...)
@@ -474,9 +477,8 @@ func (s *Store) collectFTSCandidatesFiltered(ctx context.Context, ftsQuery strin
 	args := []any{ftsQuery}
 
 	if pathPrefix != "" {
-		pathPattern := sqlLikePrefixPattern(pathPrefix)
-		baseQuery += " AND d.path LIKE ? ESCAPE '\\'"
-		args = append(args, pathPattern)
+		baseQuery += pathPrefixClause
+		args = append(args, pathPrefix)
 	}
 
 	baseQuery += metadataWhere // #nosec G202
@@ -513,6 +515,7 @@ func (s *Store) collectFTSCandidatesFiltered(ctx context.Context, ftsQuery strin
 			}
 			continue
 		}
+		score, hasVector := vectorScoreEncoded(queryEmbedding, embeddingBytes)
 		candidates[id] = &searchCandidate{
 			id: id,
 			result: SearchResult{
@@ -524,8 +527,8 @@ func (s *Store) collectFTSCandidatesFiltered(ctx context.Context, ftsQuery strin
 				SectionTitle: sectionTitle,
 			},
 			keywordRank: keywordRank,
-			vectorScore: dotProductEncoded(queryEmbedding, embeddingBytes),
-			hasVector:   len(queryEmbedding) > 0 && len(embeddingBytes) > 0,
+			vectorScore: score,
+			hasVector:   hasVector,
 			modifiedAt:  modifiedAt,
 		}
 	}
@@ -685,8 +688,8 @@ func (s *Store) filterChunkIDs(ctx context.Context, ids []int, pathPrefix string
 		query := `SELECT c.id FROM chunks c JOIN documents d ON c.document_id = d.id
 		          WHERE c.id IN (` + sqlPlaceholders(len(batch)) + `)`
 		if pathPrefix != "" {
-			query += ` AND d.path LIKE ? ESCAPE '\'`
-			args = append(args, sqlLikePrefixPattern(pathPrefix))
+			query += pathPrefixClause
+			args = append(args, pathPrefix)
 		}
 		query += metadataWhere // #nosec G202
 		args = append(args, metadataArgs...)
@@ -774,7 +777,7 @@ func (s *Store) scanVectorRowsWithDocFilter(rows *sql.Rows, queryEmbedding []flo
 		var id int
 		var chunkIndex int
 		// sql.RawBytes hands over the driver's buffer instead of cloning it.
-		// The embedding is only read by dotProductEncoded inside this iteration
+		// The embedding is only read by vectorScoreEncoded inside this iteration
 		// and never retained, which is exactly the contract RawBytes requires.
 		var embeddingBytes sql.RawBytes
 		var docPath string
@@ -794,7 +797,10 @@ func (s *Store) scanVectorRowsWithDocFilter(rows *sql.Rows, queryEmbedding []flo
 			}
 		}
 
-		score := dotProductEncoded(queryEmbedding, embeddingBytes)
+		score, ok := vectorScoreEncoded(queryEmbedding, embeddingBytes)
+		if !ok {
+			continue
+		}
 		candidate := scoredResult{
 			id:           id,
 			path:         docPath,

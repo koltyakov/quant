@@ -6,20 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/koltyakov/quant/internal/logx"
 )
-
-func sqlLikePrefixPattern(prefix string) string {
-	replacer := strings.NewReplacer(
-		`\`, `\\`,
-		`%`, `\%`,
-		`_`, `\_`,
-	)
-	return replacer.Replace(prefix) + "%"
-}
 
 // truncateUTF8 returns s shortened to at most n bytes, ending on a rune
 // boundary so the result never splits a multi-byte UTF-8 sequence.

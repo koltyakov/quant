@@ -328,6 +328,83 @@ func TestIndexerBlockedPublication(t *testing.T) {
 	}
 }
 
+func TestIgnoreChangedDuringEmbedding(t *testing.T) {
+	for _, tc := range []struct {
+		name, ignoreDir string
+		existing        bool
+	}{
+		{"resync invalidates existing document", "", true},
+		{"nested rule excludes first publication", "docs", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			root := t.TempDir()
+			store, err := index.NewStore(filepath.Join(t.TempDir(), "index.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			ref, err := ResolveDocumentRefFromKey(root, "docs/a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.existing {
+				writeFile(t, ref.AbsPath, "original")
+				if _, err := revisionIndexer(t, root, store, nil).SyncDocumentRef(ctx, ref, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, ref.AbsPath, "candidate")
+			rules := filepath.Join(root, tc.ignoreDir, ".gitignore")
+			writeFile(t, rules, "b.txt\n")
+			emb := &revisionEmbedder{started: make(chan struct{}), release: make(chan struct{})}
+			idx := revisionIndexer(t, root, store, emb)
+			idx.cfg.IncludePatterns = []string{"*.txt"}
+			done := make(chan error, 1)
+			go func() {
+				_, err := idx.SyncDocumentRef(ctx, ref, nil, nil)
+				done <- err
+			}()
+			select {
+			case <-emb.started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			writeFile(t, rules, "a.txt\n")
+			if report, err := idx.InitialSyncWithReport(ctx); err != nil || report.HadIndexFailures {
+				t.Fatalf("resync: %+v, %v", report, err)
+			}
+			assertAbsent := func() {
+				t.Helper()
+				if doc, err := store.GetDocumentByPath(ctx, ref.Key); err != nil || doc != nil {
+					t.Fatalf("ignored document: %+v, %v", doc, err)
+				}
+			}
+			assertAbsent()
+			close(emb.release)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			assertAbsent()
+			if emb.calls != 1 {
+				t.Fatalf("ignored file was embedded %d times", emb.calls)
+			}
+			if err := os.Remove(rules); err != nil {
+				t.Fatal(err)
+			}
+			if action, err := idx.SyncDocumentRef(ctx, ref, nil, nil); err != nil || action != IndexUpdated {
+				t.Fatalf("after removing rule: %s, %v", action, err)
+			}
+		})
+	}
+}
+
 func TestIndexerQuarantineRecovery(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()

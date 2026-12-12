@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"errors"
+	"math/rand"
 	"path/filepath"
 	"testing"
 	"time"
@@ -22,6 +23,8 @@ func TestHNSWIndexOperations(t *testing.T) {
 	idx.graph = newGraph(8, 16)
 	idx.ready.Store(true)
 	idx.Add(1, []float32{1, 0})
+	// Keep the first node in any upper layers until the graph is emptied.
+	idx.graph.Rng = rand.New(rand.NewSource(1))
 	idx.BatchAdd([]hnsw.Node[int]{
 		hnsw.MakeNode(2, []float32{0.8, 0.2}),
 		hnsw.MakeNode(3, []float32{0, 1}),
@@ -38,12 +41,12 @@ func TestHNSWIndexOperations(t *testing.T) {
 		t.Fatalf("unexpected HNSW search results: %v", results)
 	}
 
-	idx.Delete(1)
+	idx.Delete(3)
 	idx.BatchDelete([]int{2})
 	if idx.Len() != 1 {
 		t.Fatalf("unexpected HNSW len after deletes: %d", idx.Len())
 	}
-	idx.Delete(3)
+	idx.Delete(1)
 	if results := idx.Search([]float32{1, 0}, 1); len(results) != 0 {
 		t.Fatalf("empty HNSW search returned %v", results)
 	}

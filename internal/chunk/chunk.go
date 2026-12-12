@@ -75,15 +75,16 @@ func Split(text string, chunkSize int, overlapFraction float64) []Chunk {
 			continue
 		}
 
-		// Track the most recent heading at each depth level.
 		trimmed := strings.TrimSpace(unit)
-		if isHeading(trimmed) {
-			headingStack.push(trimmed)
-		}
-
-		if currentWords > 0 && currentWords+unitWords > chunkSize {
+		heading := isHeading(trimmed)
+		if currentWords > 0 && (heading || currentWords+unitWords > chunkSize) {
+			// Finish with the previous section's breadcrumb. Word overlap
+			// belongs within a section, never across a heading change.
 			flush()
-			overlap := lastWords(joinUnits(current), overlapWords)
+			var overlap string
+			if !heading && overlapWords > 0 {
+				overlap = lastWords(joinUnits(current), overlapWords)
+			}
 			current = nil
 			currentWords = 0
 			if overlap != "" {
@@ -91,8 +92,10 @@ func Split(text string, chunkSize int, overlapFraction float64) []Chunk {
 				currentWords = wordCount(overlap)
 			}
 		}
-
-		current = append(current, strings.TrimSpace(unit))
+		if heading {
+			headingStack.push(trimmed)
+		}
+		current = append(current, trimmed)
 		currentWords += unitWords
 	}
 
@@ -119,6 +122,17 @@ func (h *headingBreadcrumbs) push(heading string) {
 		return
 	}
 	text := strings.TrimSpace(strings.TrimLeft(heading, "#"))
+	// Keep the original heading in the body, but bound each level before
+	// copying the breadcrumb into every subsequent chunk in this section.
+	const maxLevelRunes = 256
+	n := 0
+	for offset := range text {
+		if n == maxLevelRunes {
+			text = text[:offset]
+			break
+		}
+		n++
+	}
 	h.levels[d-1] = text
 	// Clear all deeper levels.
 	for i := d; i < 6; i++ {

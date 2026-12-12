@@ -564,8 +564,7 @@ func TestShouldIndexExistingPath_FileNotFound(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, filepath.Join(root, "nonexistent.txt"))
+	ok, err := idx.shouldIndexExistingPath(filepath.Join(root, "nonexistent.txt"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -585,8 +584,7 @@ func TestShouldIndexExistingPath_Directory(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, dir)
+	ok, err := idx.shouldIndexExistingPath(dir)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -617,8 +615,7 @@ func TestShouldIndexExistingPath_IgnoredPath(t *testing.T) {
 		IndexState: runtimestate.NewIndexStateTracker(),
 	}
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, file)
+	ok, err := idx.shouldIndexExistingPath(file)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -636,8 +633,7 @@ func TestShouldIndexExistingPath_UnsupportedType(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, file)
+	ok, err := idx.shouldIndexExistingPath(file)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -655,8 +651,7 @@ func TestShouldIndexExistingPath_SupportedFile(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, file)
+	ok, err := idx.shouldIndexExistingPath(file)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

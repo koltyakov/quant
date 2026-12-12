@@ -13,7 +13,6 @@ import (
 	"github.com/koltyakov/quant/internal/embed"
 	"github.com/koltyakov/quant/internal/index"
 	runtimestate "github.com/koltyakov/quant/internal/runtime"
-	"github.com/koltyakov/quant/internal/scan"
 	"github.com/koltyakov/quant/internal/watch"
 )
 
@@ -683,8 +682,7 @@ func TestShouldIndexExistingPath_GitIgnoredFile(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, file)
+	ok, err := idx.shouldIndexExistingPath(file)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -702,8 +700,7 @@ func TestShouldIndexExistingPath_SupportedNotIgnored(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-	ok, err := idx.shouldIndexExistingPath(gi, file)
+	ok, err := idx.shouldIndexExistingPath(file)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -718,10 +715,8 @@ func TestShouldIndexExistingPath_StatError(t *testing.T) {
 	emb := &stubEmbedder{dimensions: 3}
 	idx := newTestIndexer(root, &stubDocumentStore{}, ext, emb)
 
-	gi := scan.NewGitIgnoreMatcher(root, nil)
-
 	nonexistentPath := filepath.Join(root, "nope", "file.txt")
-	ok, err := idx.shouldIndexExistingPath(gi, nonexistentPath)
+	ok, err := idx.shouldIndexExistingPath(nonexistentPath)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

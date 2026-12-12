@@ -113,6 +113,71 @@ func TestDeletionClearsQuarantineWithoutIndexedDocument(t *testing.T) {
 	}
 }
 
+func TestSearchAfterDeletingOnlyUpperLayerNode(t *testing.T) {
+	for _, operation := range []string{"document", "prefix", "collection", "quarantine", "replace"} {
+		t.Run(operation, func(t *testing.T) {
+			ctx := t.Context()
+			s, err := NewStore(filepath.Join(t.TempDir(), "index.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustCloseStore(t, s)
+			if _, err := s.EnsureEmbeddingMetadata(ctx, EmbeddingMetadata{Model: "test", Dimensions: 2, Normalized: true}); err != nil {
+				t.Fatal(err)
+			}
+			vec := []float32{1, 0}
+			insert := func(path, collection, text string) {
+				t.Helper()
+				doc := &Document{Path: path, Hash: text, ModifiedAt: time.Now(), Collection: collection}
+				if err := s.ReindexDocument(ctx, doc, []ChunkRecord{{Content: text, Embedding: EncodeInt8(vec)}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			insert("first.txt", "", "first")
+			if err := s.BuildHNSW(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// The first node can reach level one. Force the next two to
+			// levels zero and two, leaving the victim alone at the top.
+			s.hnsw.graph.Rng = rand.New(rand.NewSource(1))
+			insert("second.txt", "", "second")
+			s.hnsw.graph.Rng = rand.New(rand.NewSource(4))
+			const victim = "docs/old.txt"
+			insert(victim, "old", "removed")
+			want := 2
+			switch operation {
+			case "document":
+				err = s.DeleteDocument(ctx, victim)
+			case "prefix":
+				err = s.DeleteDocumentsByPrefix(ctx, "docs")
+			case "collection":
+				err = s.DeleteCollection(ctx, "old")
+			case "quarantine":
+				err = s.QuarantineDocument(ctx, victim, "failed", QuarantineRevision{Revision: "removed"})
+			case "replace":
+				insert(victim, "", "replacement")
+				want++
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// No keyword matches: the surviving vectors must still be searchable.
+			results, err := s.Search(ctx, "unrelated", vec, 5, "")
+			if err != nil || len(results) != want {
+				t.Fatalf("after %s: results=%+v err=%v", operation, results, err)
+			}
+			for _, result := range results {
+				if result.ChunkContent == "removed" {
+					t.Fatal("deleted chunk is still searchable")
+				}
+			}
+			if s.HNSWReady() || s.hnsw.generation.Load() != -1 {
+				t.Fatal("broken graph still marked current")
+			}
+		})
+	}
+}
+
 func TestQuarantinePreservesHealthyRuntimeIndexes(t *testing.T) {
 	ctx := t.Context()
 	s, err := NewStore(filepath.Join(t.TempDir(), "index.db"))

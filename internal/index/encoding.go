@@ -106,6 +106,19 @@ func IsUsableEmbedding(data []byte, dims int) bool {
 	}
 }
 
+// A valid zero similarity still earns a vector rank. Missing or corrupt
+// embeddings must remain keyword-only instead of tying with that score.
+func vectorScoreEncoded(query []float32, encoded []byte) (float32, bool) {
+	if !IsUsableEmbedding(encoded, len(query)) {
+		return 0, false
+	}
+	score := dotProductEncoded(query, encoded)
+	if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+		return 0, false
+	}
+	return score, true
+}
+
 func dotProduct(a, b []float32) float32 {
 	if len(a) != len(b) {
 		return 0

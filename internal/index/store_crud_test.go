@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"math/rand"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -821,16 +822,20 @@ func TestDeleteDocumentsByPrefix_HNSWPreservesSiblingPrefixes(t *testing.T) {
 		path string
 		vec  []float32
 	}{
-		{path: "foo/a.txt", vec: NormalizeFloat32([]float32{1, 0})},
 		{path: "foo-bar/a.txt", vec: NormalizeFloat32([]float32{0, 1})},
+		{path: "foo/a.txt", vec: NormalizeFloat32([]float32{1, 0})},
 	} {
 		doc := &Document{Path: item.path, Hash: item.path, ModifiedAt: time.Now()}
 		if err := store.ReindexDocument(ctx, doc, []ChunkRecord{{Content: item.path, ChunkIndex: 0, Embedding: EncodeFloat32(item.vec)}}); err != nil {
 			t.Fatalf("ReindexDocument(%s) error: %v", item.path, err)
 		}
-	}
-	if err := store.BuildHNSW(ctx); err != nil {
-		t.Fatalf("BuildHNSW() error: %v", err)
+		if item.path == "foo-bar/a.txt" {
+			if err := store.BuildHNSW(ctx); err != nil {
+				t.Fatalf("BuildHNSW() error: %v", err)
+			}
+			// Keep the deleted node on the base layer.
+			store.hnsw.graph.Rng = rand.New(rand.NewSource(1))
+		}
 	}
 
 	if err := store.DeleteDocumentsByPrefix(ctx, "foo"); err != nil {
@@ -841,6 +846,54 @@ func TestDeleteDocumentsByPrefix_HNSWPreservesSiblingPrefixes(t *testing.T) {
 	}
 	if doc, err := store.GetDocumentByPath(ctx, "foo-bar/a.txt"); err != nil || doc == nil {
 		t.Fatalf("expected sibling prefix document to remain, doc=%+v err=%v", doc, err)
+	}
+}
+
+func TestPathPrefixIsCaseSensitive(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewStore(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustCloseStore(t, s)
+	if _, err := s.EnsureEmbeddingMetadata(ctx, EmbeddingMetadata{Model: "test", Dimensions: 2, Normalized: true}); err != nil {
+		t.Fatal(err)
+	}
+	vec := []float32{1, 0}
+	for _, path := range []string{"docs/a.txt", "Docs/b.txt"} {
+		doc := &Document{Path: path, Hash: path, ModifiedAt: time.Now()}
+		if err := s.ReindexDocument(ctx, doc, []ChunkRecord{{Content: "apricot", Embedding: EncodeInt8(vec)}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddToQuarantine(ctx, path, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(query string, embedding []float32, prefix, want string) {
+		t.Helper()
+		hits, err := s.Search(ctx, query, embedding, 5, prefix)
+		if err != nil || len(hits) != 1 || hits[0].DocumentPath != want {
+			t.Fatalf("prefix=%q want %s, got %+v, err=%v", prefix, want, hits, err)
+		}
+	}
+	check("apricot", nil, "docs/", "docs/a.txt")
+	check("unrelated", vec, "docs/", "docs/a.txt")
+	if err := s.BuildHNSW(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("unrelated", vec, "Docs/", "Docs/b.txt")
+	if err := s.DeleteDocumentsByPrefix(ctx, "docs/"); err != nil {
+		t.Fatal(err)
+	}
+	check("apricot", nil, "", "Docs/b.txt")
+	check("unrelated", vec, "", "Docs/b.txt")
+	for path, want := range map[string]bool{"docs/a.txt": false, "Docs/b.txt": true} {
+		if doc, err := s.GetDocumentByPath(ctx, path); err != nil || (doc != nil) != want {
+			t.Fatalf("document %s: %+v, err=%v", path, doc, err)
+		}
+		if got, err := s.IsQuarantined(ctx, path); err != nil || got != want {
+			t.Fatalf("quarantine %s: %v, err=%v", path, got, err)
+		}
 	}
 }
 

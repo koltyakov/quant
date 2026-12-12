@@ -732,6 +732,68 @@ func TestPrepareChunks_IndicesAreSequential(t *testing.T) {
 	}
 }
 
+func TestPrepareChunksHeadingAttribution(t *testing.T) {
+	text := "# First\n\none two three four\n\n## Child\n\nfive six\n\n# Last\n\nseven"
+	for _, size := range []int{6, 64} { // heading on a full boundary and within the word budget
+		chunks := PrepareChunks(text, "manual.md", size, 0.25)
+		want := []string{"# First", "First > Child", "# Last"}
+		if len(chunks) != len(want) {
+			t.Fatalf("size %d: got %d chunks, want %d", size, len(chunks), len(want))
+		}
+		for i, c := range chunks {
+			if c.Heading != want[i] || c.SectionTitle != want[i] {
+				t.Fatalf("size %d, chunk %d: heading=%q title=%q, want %q", size, i, c.Heading, c.SectionTitle, want[i])
+			}
+			input := BuildEmbedInput(c.Heading, c.Content)
+			if !strings.HasPrefix(input, want[i]+"\n\n") {
+				t.Fatalf("chunk %d has the wrong embedding context: %q", i, input)
+			}
+		}
+		if chunks[0].Content != "# First\n\none two three four" || chunks[1].Content != "## Child\n\nfive six" || chunks[2].Content != "# Last\n\nseven" {
+			t.Fatalf("content crossed a section boundary: %+v", chunks)
+		}
+	}
+}
+
+func TestPrepareChunksOversizedHeading(t *testing.T) {
+	heading := "# " + strings.Repeat("界", embed.MaxInputRunes)
+	text := heading + "\n\nbody"
+	parts := PrepareChunks(text, "manual.md", 512, 0.15)
+	if len(parts) != 2 {
+		t.Fatalf("oversized heading produced %d chunks, want 2", len(parts))
+	}
+	var rebuilt strings.Builder
+	for i, c := range parts {
+		if c.Index != i || c.Heading == "" || c.Heading != c.SectionTitle || !strings.HasPrefix(heading, c.Heading) {
+			t.Fatalf("chunk %d has inconsistent heading metadata", i)
+		}
+		input := BuildEmbedInput(c.Heading, c.Content)
+		if !utf8.ValidString(input) || utf8.RuneCountInString(input) > embed.MaxInputRunes {
+			t.Fatalf("chunk %d has invalid or oversized input: %d runes", i, utf8.RuneCountInString(input))
+		}
+		rebuilt.WriteString(c.Content)
+	}
+	if rebuilt.String() != text {
+		t.Fatal("truncating repeated heading context lost original document text")
+	}
+}
+
+func TestEmbeddingBudgetReservesContentForLongHeading(t *testing.T) {
+	heading := strings.Repeat("𐐷", embed.MaxInputRunes+1)
+	body := strings.Repeat("日", embed.MaxInputRunes)
+	parts := splitChunkForEmbeddingBudget(chunk.Chunk{Heading: heading, SectionTitle: heading, Content: body})
+	if len(parts) != 2 {
+		t.Fatalf("expected two body chunks, got %d", len(parts))
+	}
+	for i, part := range parts {
+		input := BuildEmbedInput(part.Heading, part.Content)
+		if !utf8.ValidString(input) || utf8.RuneCountInString(input) > embed.MaxInputRunes ||
+			utf8.RuneCountInString(part.Content) < minEmbedContentRunes || part.SectionTitle != part.Heading {
+			t.Fatalf("part %d: input=%d runes, content=%d runes", i, utf8.RuneCountInString(input), utf8.RuneCountInString(part.Content))
+		}
+	}
+}
+
 func TestPrepareChunks_RespectsEmbeddingBudget(t *testing.T) {
 	t.Parallel()
 	text := "# Heading\n\n" + strings.Repeat("alpha beta gamma delta ", 500)

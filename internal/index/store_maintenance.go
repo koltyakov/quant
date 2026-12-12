@@ -211,33 +211,7 @@ func (s *Store) QuarantineDocument(ctx context.Context, path, message string, q 
 	}
 	if doc != nil {
 		if hnswReady {
-			if hnswDeleteComplete {
-				func() {
-					s.hnsw.mu.Lock()
-					defer s.hnsw.mu.Unlock()
-					defer func() {
-						if failure := recover(); failure != nil {
-							hnswDeleteComplete = false
-							s.hnsw.ready.Store(false)
-							s.hnsw.graph = newGraph(s.hnswM, s.hnswEfSearch)
-							logx.Warn("incremental quarantine graph removal failed", "path", path, "err", failure)
-						}
-					}()
-					for _, id := range hnswDeleteIDs {
-						s.hnsw.graph.Delete(id)
-					}
-					// The library can leave an empty upper layer after deletion.
-					// Probe before releasing the lock so readers never see that graph.
-					if s.hnsw.graph.Len() > 0 {
-						s.hnsw.graph.Search(make([]float32, s.hnsw.graph.Dims()), 1)
-					}
-					s.hnsw.mods.Add(int64(len(hnswDeleteIDs)))
-					s.hnsw.generation.Store(committedGeneration)
-				}()
-			}
-			if !hnswDeleteComplete {
-				s.resetRuntimeIndexes(false)
-			}
+			s.finishHNSWDeletion(hnswDeleteIDs, hnswDeleteComplete, committedGeneration)
 		}
 		if s.docEmbeds != nil {
 			s.docEmbeds.Remove(doc.ID, path)
@@ -460,12 +434,7 @@ func (s *Store) DeleteCollection(ctx context.Context, collection string) error {
 	}
 
 	if hnswReady {
-		if !hnswDeleteComplete {
-			s.resetRuntimeIndexes(false)
-		} else {
-			s.hnsw.BatchDelete(hnswDeleteIDs)
-			s.hnsw.generation.Store(committedGeneration)
-		}
+		s.finishHNSWDeletion(hnswDeleteIDs, hnswDeleteComplete, committedGeneration)
 	}
 	if s.docEmbeds != nil {
 		s.docEmbeds.Clear()

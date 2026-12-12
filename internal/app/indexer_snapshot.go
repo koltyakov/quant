@@ -12,6 +12,7 @@ import (
 	"github.com/koltyakov/quant/internal/embed"
 	"github.com/koltyakov/quant/internal/index"
 	"github.com/koltyakov/quant/internal/logx"
+	"github.com/koltyakov/quant/internal/scan"
 )
 
 // Bound disk reads even for formats whose extractor normally truncates input.
@@ -38,7 +39,7 @@ type revisionIndexError struct {
 func (e *revisionIndexError) Unwrap() error { return e.error }
 
 func (idx *Indexer) projectionFingerprint() string {
-	return fmt.Sprintf("projection-v1:chunk=%d:overlap=%g:ocr=%s:timeout=%s:extractor=%T", idx.cfg.ChunkSize, idx.cfg.ChunkOverlap, idx.cfg.PDFOCRLang, idx.cfg.PDFOCRTimeout, idx.extractor)
+	return fmt.Sprintf("projection-v2:chunk=%d:overlap=%g:ocr=%s:timeout=%s:extractor=%T", idx.cfg.ChunkSize, idx.cfg.ChunkOverlap, idx.cfg.PDFOCRLang, idx.cfg.PDFOCRTimeout, idx.extractor)
 }
 
 func (idx *Indexer) embeddingSpace() string {
@@ -95,20 +96,11 @@ func (idx *Indexer) canSkipSnapshot(ctx context.Context, ref DocumentRef, doc *i
 // basename allows routers to recognize extensionless files such as Dockerfile.
 func snapshotSource(ctx context.Context, path string) (snapshot, revision string, info os.FileInfo, cleanup func(), err error) {
 	cleanup = func() {}
-	// #nosec G304 -- callers pass a path resolved and confined to the watch root.
-	f, err := os.Open(path)
+	f, info, err := scan.OpenRegular(path)
 	if err != nil {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	info, err = f.Stat()
-	if err != nil {
-		return
-	}
-	if !info.Mode().IsRegular() {
-		err = fmt.Errorf("not a regular file: %s", path)
-		return
-	}
 	if info.Size() > maxIndexSnapshotBytes {
 		revision = fmt.Sprintf("oversize:%d:%d", info.Size(), info.ModTime().UnixNano())
 		err = ErrFileTooLarge
@@ -155,12 +147,14 @@ func (idx *Indexer) sourceMatches(ctx context.Context, ref DocumentRef, revision
 	if info.Size() > maxIndexSnapshotBytes {
 		return revision == fmt.Sprintf("oversize:%d:%d", info.Size(), info.ModTime().UnixNano())
 	}
-	// #nosec G304 -- statDocumentPath validated this path against the watch root.
-	f, err := os.Open(ref.AbsPath)
+	f, opened, err := scan.OpenRegular(ref.AbsPath)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
+	if !os.SameFile(before, opened) {
+		return false
+	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(f, maxIndexSnapshotBytes+1))
 	if err != nil || n != info.Size() || ctx.Err() != nil {

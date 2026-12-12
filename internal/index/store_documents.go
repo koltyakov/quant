@@ -375,12 +375,7 @@ func (s *Store) DeleteDocument(ctx context.Context, path string) error {
 	}
 
 	if hnswReady {
-		if !hnswDeleteComplete {
-			s.resetRuntimeIndexes(false)
-		} else {
-			s.hnsw.BatchDelete(hnswDeleteIDs)
-			s.hnsw.generation.Store(committedGeneration)
-		}
+		s.finishHNSWDeletion(hnswDeleteIDs, hnswDeleteComplete, committedGeneration)
 	}
 
 	s.docEmbeds.Remove(docID, path)
@@ -393,7 +388,6 @@ func (s *Store) DeleteDocumentsByPrefix(ctx context.Context, prefix string) erro
 	defer s.writeMu.Unlock()
 
 	prefix = path.Clean(strings.ReplaceAll(prefix, `\`, "/"))
-	likePrefix := sqlLikePrefixPattern(prefix + "/")
 	if prefix == "." || prefix == "" {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
@@ -421,6 +415,10 @@ func (s *Store) DeleteDocumentsByPrefix(ctx context.Context, prefix string) erro
 		return nil
 	}
 
+	// SQLite LIKE folds ASCII case. Match the exact key and its literal
+	// slash-delimited descendants in both the graph and the transaction.
+	const subtree = `path = ? OR instr(path, ?) = 1`
+	descendants := prefix + "/"
 	hnswReady := s.hnsw != nil && s.hnsw.ready.Load()
 	hnswDeleteComplete := !hnswReady
 	var hnswDeleteIDs []int
@@ -429,8 +427,8 @@ func (s *Store) DeleteDocumentsByPrefix(ctx context.Context, prefix string) erro
 			`SELECT c.id
 			 FROM chunks c
 			 JOIN documents d ON c.document_id = d.id
-			 WHERE d.path = ? OR d.path LIKE ? ESCAPE '\'`,
-			prefix, likePrefix,
+			 WHERE `+subtree,
+			prefix, descendants,
 		)
 		if err == nil {
 			for rows.Next() {
@@ -457,19 +455,19 @@ func (s *Store) DeleteDocumentsByPrefix(ctx context.Context, prefix string) erro
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM chunks
 		 WHERE document_id IN (
-		 	SELECT id FROM documents WHERE path = ? OR path LIKE ? ESCAPE '\'
+			SELECT id FROM documents WHERE `+subtree+`
 		 )`,
-		prefix, likePrefix,
+		prefix, descendants,
 	); err != nil {
 		return fmt.Errorf("deleting chunks by prefix: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM documents WHERE path = ? OR path LIKE ? ESCAPE '\'`,
-		prefix, likePrefix,
+		`DELETE FROM documents WHERE `+subtree,
+		prefix, descendants,
 	); err != nil {
 		return fmt.Errorf("deleting documents by prefix: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM quarantine WHERE path = ? OR path LIKE ? ESCAPE '\'`, prefix, likePrefix); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM quarantine WHERE `+subtree, prefix, descendants); err != nil {
 		return err
 	}
 	if err := clearHNSWStateTx(ctx, tx); err != nil {
@@ -484,12 +482,7 @@ func (s *Store) DeleteDocumentsByPrefix(ctx context.Context, prefix string) erro
 	}
 
 	if hnswReady {
-		if !hnswDeleteComplete {
-			s.resetRuntimeIndexes(false)
-		} else {
-			s.hnsw.BatchDelete(hnswDeleteIDs)
-			s.hnsw.generation.Store(committedGeneration)
-		}
+		s.finishHNSWDeletion(hnswDeleteIDs, hnswDeleteComplete, committedGeneration)
 	}
 	if s.docEmbeds != nil {
 		s.docEmbeds.Clear()

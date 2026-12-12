@@ -306,9 +306,19 @@ func PrepareChunks(text, filePath string, chunkSize int, overlap float64) []chun
 	return prepared
 }
 
+// Reserve at least half of each model input for body text, even for chunkers
+// that supply an unbounded heading. The separator consumes two more runes.
+const minEmbedContentRunes = embed.MaxInputRunes / 2
+const maxEmbedHeadingRunes = embed.MaxInputRunes - minEmbedContentRunes - 2
+
 func splitChunkForEmbeddingBudget(c chunk.Chunk) []chunk.Chunk {
-	contentBudget := max(embedContentBudget(c.Heading), 1)
-	if embedInputRunes(c.Heading, c.Content) <= embed.MaxInputRunes {
+	heading := embed.TruncateForInput(c.Heading, maxEmbedHeadingRunes)
+	if c.SectionTitle == c.Heading {
+		c.SectionTitle = heading
+	}
+	c.Heading = heading
+	contentBudget := embedContentBudget(heading)
+	if utf8.RuneCountInString(c.Content) <= contentBudget {
 		return []chunk.Chunk{c}
 	}
 
@@ -342,16 +352,6 @@ func dropRunes(text string, n int) string {
 		count++
 	}
 	return ""
-}
-
-// embedInputRunes is the rune length of BuildEmbedInput's result without
-// building the concatenated string.
-func embedInputRunes(heading, content string) int {
-	runes := utf8.RuneCountInString(content)
-	if heading != "" {
-		runes += utf8.RuneCountInString(heading) + 2 // the "\n\n" joiner
-	}
-	return runes
 }
 
 func embedContentBudget(heading string) int {

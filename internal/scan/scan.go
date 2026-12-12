@@ -3,11 +3,11 @@ package scan
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/koltyakov/quant/internal/logx"
@@ -52,7 +52,7 @@ func Walk(dir string, gi *ignore.GitIgnore, visit Visitor) error {
 			return nil
 		}
 
-		if d.Type()&os.ModeSymlink != 0 {
+		if !d.IsDir() && !d.Type().IsRegular() {
 			return nil
 		}
 
@@ -79,6 +79,9 @@ func Walk(dir string, gi *ignore.GitIgnore, visit Visitor) error {
 			logx.Warn("skipping path with unreadable metadata", "path", path, "err", err)
 			return nil
 		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
 
 		return visit(Result{
 			Path:       path,
@@ -87,48 +90,37 @@ func Walk(dir string, gi *ignore.GitIgnore, visit Visitor) error {
 	})
 }
 
-// matchesAnyGitIgnore checks the path against all applicable .gitignore matchers
-// from the root down to the deepest parent directory.
-func matchesAnyGitIgnore(matchers map[string]*ignore.GitIgnore, rootDir, relPath string) bool {
-	if gi, ok := matchers[rootDir]; ok && gi.MatchesPath(relPath) {
-		return true
-	}
+var errNotRegular = errors.New("not a regular file")
 
-	parts := strings.Split(filepath.Dir(relPath), string(filepath.Separator))
-	current := rootDir
-	for _, part := range parts {
-		if part == "." {
-			continue
-		}
-		current = filepath.Join(current, part)
-		gi, ok := matchers[current]
-		if !ok {
-			continue
-		}
-		nestedRel, err := filepath.Rel(current, filepath.Join(rootDir, relPath))
-		if err != nil {
-			continue
-		}
-		if gi.MatchesPath(nestedRel) {
-			return true
-		}
+// OpenRegular rejects special files before open, then verifies the opened file
+// is still the one we inspected.
+func OpenRegular(path string) (*os.File, os.FileInfo, error) {
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	return false
-}
-
-// LoadGitIgnore loads the root .gitignore file if it exists.
-func LoadGitIgnore(dir string) (*ignore.GitIgnore, error) {
-	gitignorePath := filepath.Join(dir, ".gitignore")
-	if _, err := os.Stat(gitignorePath); os.IsNotExist(err) {
-		return nil, nil
+	if !before.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w: %s", errNotRegular, path)
 	}
-	return ignore.CompileIgnoreFile(gitignorePath)
+	// #nosec G304 -- callers select local paths under the watch root.
+	f, err := os.OpenFile(path, os.O_RDONLY|regularOpenFlags, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(before, info) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("file changed while opening: %s", path)
+	}
+	return f, info, nil
 }
 
 func FileHash(path string) (string, error) {
-	//nolint:gosec // Hashing intentionally reads local files that the indexer selected for processing.
-	f, err := os.Open(path)
+	f, _, err := OpenRegular(path)
 	if err != nil {
 		return "", err
 	}

@@ -60,6 +60,7 @@ type Indexer struct {
 	paths   *PathSyncTracker
 	live    *LiveIndexQueue
 	retries *RetryScheduler
+	ignores scan.GitIgnoreCache
 
 	quarantineMu    sync.RWMutex
 	quarantineCache map[string]bool
@@ -266,8 +267,6 @@ func (idx *Indexer) InitialSyncWithReport(ctx context.Context) (SyncReport, erro
 		return report, err
 	}
 
-	reconcileMatcher := scan.NewGitIgnoreMatcher(idx.cfg.WatchDir, gi)
-
 	for _, doc := range docs {
 		if !scannedPaths[doc.Path] {
 			ref, refErr := ResolveStoredDocumentRef(idx.cfg.WatchDir, doc.Path)
@@ -275,7 +274,7 @@ func (idx *Indexer) InitialSyncWithReport(ctx context.Context) (SyncReport, erro
 				logx.Error("resolving stored document path failed", "path", doc.Path, "err", refErr)
 				continue
 			}
-			if shouldIndex, err := idx.shouldIndexExistingPath(reconcileMatcher, ref.AbsPath); err != nil {
+			if shouldIndex, err := idx.shouldIndexExistingPath(ref.AbsPath); err != nil {
 				logx.Error("reconciling stale document failed", "path", doc.Path, "err", err)
 				continue
 			} else if shouldIndex {
@@ -454,7 +453,7 @@ func (idx *Indexer) HandleWatchEvent(ctx context.Context, event watch.Event) {
 			logx.Error("stating watched path failed", "path", event.Path, "err", err)
 			return
 		}
-		if info.IsDir() {
+		if !info.Mode().IsRegular() {
 			return
 		}
 		ref, err := ResolveDocumentRef(idx.cfg.WatchDir, event.Path)
@@ -677,17 +676,17 @@ func (idx *Indexer) syncDocumentOnceRef(ctx context.Context, ref DocumentRef, do
 		return IndexNoop, nil
 	}
 
-	if !idx.extractor.Supports(ref.AbsPath) {
-		doc, err = idx.loadDocument(ctx, ref.Key, doc)
-		if err != nil {
-			return IndexNoop, err
-		}
-		return idx.removeCurrentDocument(ctx, ref, doc, version)
-	}
-
 	doc, err = idx.loadDocument(ctx, ref.Key, doc)
 	if err != nil {
 		return IndexNoop, err
+	}
+	// A queued request or dirty rerun may predate a change to .gitignore.
+	eligible, err := idx.eligibleFile(ref.AbsPath, info)
+	if err != nil {
+		return IndexNoop, err
+	}
+	if !eligible {
+		return idx.removeCurrentDocument(ctx, ref, doc, version)
 	}
 	skip, err := idx.canSkipSnapshot(ctx, ref, doc, info, version)
 	if err != nil || skip {
@@ -715,7 +714,7 @@ func (idx *Indexer) loadDocument(ctx context.Context, key string, doc *index.Doc
 	return doc, nil
 }
 
-func (idx *Indexer) shouldIndexExistingPath(matcher *scan.GitIgnoreMatcher, path string) (bool, error) {
+func (idx *Indexer) shouldIndexExistingPath(path string) (bool, error) {
 	info, err := statDocumentPath(idx.cfg.WatchDir, path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -726,29 +725,15 @@ func (idx *Indexer) shouldIndexExistingPath(matcher *scan.GitIgnoreMatcher, path
 		}
 		return false, fmt.Errorf("stating path: %w", err)
 	}
-	if info.IsDir() {
-		return false, nil
-	}
-	if idx.shouldIgnorePath(path) {
-		return false, nil
-	}
-	if !idx.extractor.Supports(path) {
-		return false, nil
-	}
+	return idx.eligibleFile(path, info)
+}
 
-	relDir, err := filepath.Rel(idx.cfg.WatchDir, filepath.Dir(path))
-	if err != nil {
-		return false, fmt.Errorf("computing relative directory: %w", err)
+func (idx *Indexer) eligibleFile(path string, info os.FileInfo) (bool, error) {
+	if !info.Mode().IsRegular() || idx.shouldIgnorePath(path) || !idx.extractor.Supports(path) {
+		return false, nil
 	}
-	current := idx.cfg.WatchDir
-	if relDir != "." {
-		for part := range strings.SplitSeq(relDir, string(filepath.Separator)) {
-			current = filepath.Join(current, part)
-			matcher.Load(current)
-		}
-	}
-
-	return !matcher.Matches(path), nil
+	ignored, err := idx.ignores.Matches(idx.cfg.WatchDir, path)
+	return !ignored, err
 }
 
 func (idx *Indexer) IndexDocument(ctx context.Context, ref DocumentRef, modTime time.Time) (IndexAction, error) {
@@ -889,12 +874,23 @@ func (idx *Indexer) indexFileCoreRef(ctx context.Context, ref DocumentRef, doc *
 		Language:   language,
 	}
 
+	action = IndexUpdated
 	published, err := idx.paths.Publish(ref.Key, version, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if !idx.sourceMatches(ctx, ref, hash, info) {
 			return fmt.Errorf("source changed during indexing")
+		}
+		// A first-time job is absent from the resync's stored document list,
+		// so invalidating previously indexed paths alone cannot stop it.
+		eligible, err := idx.eligibleFile(ref.AbsPath, info)
+		if err != nil {
+			return err
+		}
+		if !eligible {
+			action, err = removeDocumentIfPresent(ctx, idx.store, doc, ref.Key)
+			return err
 		}
 		if store, ok := idx.store.(projectionStore); ok {
 			return store.ReindexDocumentProjection(ctx, indexedDoc, chunkRecords, projection)
@@ -908,7 +904,7 @@ func (idx *Indexer) indexFileCoreRef(ctx context.Context, ref DocumentRef, doc *
 		return IndexNoop, nil
 	}
 
-	return IndexUpdated, nil
+	return action, nil
 }
 
 func documentMetadata(path string) (fileType, language string) {

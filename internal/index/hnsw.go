@@ -63,25 +63,49 @@ func (h *hnswIndex) Add(id int, vec []float32) {
 }
 
 func (h *hnswIndex) Delete(id int) {
-	if !h.ready.Load() {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.graph.Delete(id)
-	h.mods.Add(1)
+	h.BatchDelete([]int{id})
 }
 
-func (h *hnswIndex) BatchDelete(ids []int) {
-	if !h.ready.Load() || len(ids) == 0 {
-		return
+// BatchDelete reports whether the graph can still serve searches. The library
+// can leave an empty upper layer when its last node is removed. Probe before
+// releasing the lock so readers never enter a broken graph.
+func (h *hnswIndex) BatchDelete(ids []int) (ok bool) {
+	if len(ids) == 0 {
+		return h.ready.Load()
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if !h.ready.Load() {
+		return false
+	}
+	defer func() {
+		if failure := recover(); failure != nil {
+			h.ready.Store(false)
+			h.graph = nil
+			h.generation.Store(-1)
+			h.resetMods()
+			logx.Warn("incremental hnsw removal failed; disabling graph until rebuild", "err", failure)
+			ok = false
+		}
+	}()
 	for _, id := range ids {
 		h.graph.Delete(id)
 	}
+	if h.graph.Len() > 0 {
+		h.graph.Search(make([]float32, h.graph.Dims()), 1)
+	}
 	h.mods.Add(int64(len(ids)))
+	return true
+}
+
+// Pure deletions can advance the generation immediately. Reindexing waits
+// until the replacement nodes have also been added.
+func (s *Store) finishHNSWDeletion(ids []int, complete bool, generation int64) {
+	if !complete {
+		s.resetRuntimeIndexes(false)
+	} else if s.hnsw.BatchDelete(ids) {
+		s.hnsw.generation.Store(generation)
+	}
 }
 
 func (h *hnswIndex) BatchAdd(nodes []hnsw.Node[int]) {
@@ -109,7 +133,7 @@ func (h *hnswIndex) Search(query []float32, k int) []int {
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	if h.graph == nil || h.graph.Len() == 0 {
+	if h.graph == nil || h.graph.Len() == 0 || len(query) != h.graph.Dims() {
 		return nil
 	}
 	nodes := h.graph.Search(query, k)
@@ -121,11 +145,11 @@ func (h *hnswIndex) Search(query []float32, k int) []int {
 }
 
 func (h *hnswIndex) Len() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if !h.ready.Load() {
 		return 0
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
 	return h.graph.Len()
 }
 
@@ -613,6 +637,9 @@ func (s *Store) FlushHNSW() error {
 }
 
 func decodeEmbeddingForHNSW(data []byte, dims int) []float32 {
+	if !IsUsableEmbedding(data, dims) {
+		return nil
+	}
 	switch len(data) {
 	case dims * 4:
 		return decodeFloat32(data)
