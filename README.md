@@ -228,6 +228,7 @@ See [docs/architecture.md](docs/architecture.md) for the internal package layout
 - [Search and ranking](docs/search.md) - hybrid search pipeline, RRF fusion, and signal weighting
 - [Supported file types](docs/file-types.md) - extensions, special filenames, and document extractors
 - [Architecture](docs/architecture.md) - internal package layout and data flow
+- [macOS release signing](docs/macos-signing.md) - Developer ID, notarization and non-publishing rehearsals. GoReleaser verifies the signed binaries before creating the Darwin archives and checksums.
 - [Troubleshooting](docs/troubleshooting.md) - common issues and fixes
 
 ## Contributing
